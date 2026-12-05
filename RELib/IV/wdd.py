@@ -6,7 +6,7 @@
 #      //    ) ) // //       //   / / //    / / //   | |   *      *   #
 #     //____/ / // ((____   //   / / //____/ / //    | |              #
 # BlenDR - Blender scripts to work with R* RAGE/openFormat file types #
-# 2024 - 2025 SpicyBung                                               #
+# 2024 - 2027 SpicyBung                                               #
 # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # #
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -21,56 +21,50 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import bpy
-import struct
+from . import resource as rh
 
-from ...REutils import rage_iv_helpers as rh
 
 #######################################################
-
-def read_wdd_header(s):
-    header = {}
-
-    header['vtable']             = struct.unpack('<I', s.read(4))[0]
-    header['block_map_address']  = struct.unpack('<I', s.read(4))[0]
-    header['parent_dictionary']  = struct.unpack('<I', s.read(4))[0]
-    header['usage_count']        = struct.unpack('<I', s.read(4))[0]
-
-    header['hashes_offset']      = struct.unpack('<I', s.read(4))[0]
-    hash_count_pair              = struct.unpack('<HH', s.read(4))
-    header['hashes_count']       = hash_count_pair[0]
-    header['hashes_stride']      = hash_count_pair[1]
-
-    header['wdrs_offset']        = struct.unpack('<I', s.read(4))[0]
-    wdr_count_pair               = struct.unpack('<HH', s.read(4))
-    header['wdrs_count']         = wdr_count_pair[0]
-    header['wdrs_flags']         = wdr_count_pair[1]
-
-    header['unknown']            = struct.unpack('<I', s.read(4))[0]
-
-    padding = s.read(12)
-    header['padding'] = padding
-    header['valid_padding'] = all(b == 0xCD for b in padding)
-
-    print("== WDD Header ==")
-    print(f"VTable:            0x{header['vtable']:08X}")
-    print(f"BlockMapAddress:   0x{header['block_map_address']:08X}")
-    print(f"ParentDictionary:  0x{header['parent_dictionary']:08X}")
-    print(f"UsageCount:        {header['usage_count']}")
-    print(f"Hashes Offset:     0x{header['hashes_offset']:08X}")
-    print(f"Hashes Count:      {header['hashes_count']} (Stride: {header['hashes_stride']})")
-    print(f"WDRs Offset:       0x{header['wdrs_offset']:08X}")
-    print(f"WDRs Count:        {header['wdrs_count']} (Flags: {header['wdrs_flags']})")
-    print(f"Unknown:           0x{header['unknown']:08X}")
-    print(f"Padding:           {padding.hex().upper()}")
-    print(f"Padding OK:        {header['valid_padding']}")
-
-    return header
-
-def read_wdd_hashes(s, offset, count, stride):
-    s.seek(offset)
-    return [struct.unpack('<II', s.read(8)) for _ in range(count)]  # hash + rel_ptr
-
-def read_wdd_wdr_offsets(s, offset, count):
-    s.seek(offset)
-    return [struct.unpack('<I', s.read(4))[0] for _ in range(count)]
+def read_dictionary(resource, name='', lod=0):
+    # gtaDrawable Dictionaries skip the ModelCollection selection
+    # As such, for Windows Drawable Dictionaries, the WDR struct varies.
+    
+    # Here the dictionary holds pointers to drawables; each drawable selects its own detail level.
+    from .wdr import DICTIONARY_LIMIT, VERTEX_LIMIT, TRIANGLE_LIMIT, get_drawable_name, read_drawable
+    if resource.get('version') != 110:
+        raise ValueError("This resource is not a supported IV drawable dictionary version.")
+    system = resource['system_data']
+    rh.read_bytes(system, 0, 0x20, "Drawable dictionary")
+    hash_count = rh.read_u16(system, 0x14)
+    hash_capacity = rh.read_u16(system, 0x16)
+    drawable_count = rh.read_u16(system, 0x1C)
+    drawable_capacity = rh.read_u16(system, 0x1E)
+    if not 0 < hash_count == drawable_count <= DICTIONARY_LIMIT:
+        raise ValueError("The IV drawable dictionary counts are invalid or disagree.")
+    if hash_count > hash_capacity or drawable_count > drawable_capacity:
+        raise ValueError("The IV drawable dictionary counts exceed their capacities.")
+    # Hash and WDR arrays line up - one hash for each drawable
+    hashes = rh.read_system_offset(system, 0x10, hash_count * 4, label="Drawable hashes")
+    drawables = rh.read_system_offset(system, 0x18, drawable_count * 4, label="Drawable pointers")
+    base_name = get_drawable_name(resource, name)
+    results = []
+    total_vertices = 0
+    total_triangles = 0
+    # Match each drawable pointer to the hash at the same index
+    for index in range(drawable_count):
+        name_hash = rh.read_u32(system, hashes + index * 4)
+        offset = rh.read_system_offset(system, drawables + index * 4, 0x80, label="Dictionary drawable")
+        drawable_name = f'{base_name}_{name_hash:08X}'
+        drawable = read_drawable(resource, offset=offset, name=drawable_name, lod=lod,
+                                 vertex_budget=VERTEX_LIMIT - total_vertices,
+                                 triangle_budget=TRIANGLE_LIMIT - total_triangles)
+        total_vertices += drawable['vertex_count']
+        total_triangles += drawable['triangle_count']
+        if total_vertices > VERTEX_LIMIT or total_triangles > TRIANGLE_LIMIT:
+            raise ValueError("The IV drawable dictionary exceeds the supported mesh size.")
+        drawable['name_hash'] = name_hash
+        drawable['dictionary_index'] = index
+        drawable['source_type'] = 'wdd'
+        drawable['resource_kind'] = 'wdd'
+        results.append(drawable)
+    return results

@@ -6,7 +6,7 @@
 #      //    ) ) // //       //   / / //    / / //   | |   *      *   #
 #     //____/ / // ((____   //   / / //____/ / //    | |              #
 # BlenDR - Blender scripts to work with R* RAGE/openFormat file types #
-# 2024 - 2025 SpicyBung                                               #
+# 2024 - 2027 SpicyBung                                               #
 # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # #
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -26,14 +26,19 @@ import os
 import bpy
 import struct
 
+#######################################################
 def read_u32(f): return struct.unpack('<I', f.read(4))[0]
+#######################################################
 def read_u16(f): return struct.unpack('<H', f.read(2))[0]
+#######################################################
 def read_f32(f): return struct.unpack('<f', f.read(4))[0]
 
+#######################################################
 def read_offset(f):
     raw = read_u32(f)
     return raw & 0x0FFFFFFF
 
+#######################################################
 class WBDImporter:
     def __init__(self, filepath):
         self.filepath = filepath
